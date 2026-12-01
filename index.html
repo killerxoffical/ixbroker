@@ -13945,76 +13945,8 @@
         async function updateAndGetTradeTrail() {
             const user = auth.currentUser;
             if (!user) return null;
-
-            let trail = currentUserData.tradeTrail;
-            let currentBal = (parseFloat(currentUserData.realBalance) || 0) + (parseFloat(currentUserData.bonusBalance) || 0);
-            
-            // যদি ট্রেইল না থাকে অথবা ইউজার ডিপোজিট করে ব্যালেন্স বাড়ায় (৫ ডলারের বেশি)
-            if (!trail || (trail.baseBalance || 0) <= 0 || currentBal > (trail.highestSeenBalance || 0) + 2) {
-                const isUnder65 = currentBal < 65;
-                trail = {
-                    baseBalance: currentBal,
-                    highestSeenBalance: currentBal,
-                    phase: 1,
-                    isUnder65: isUnder65,
-                    targetBalance: isUnder65 ? (currentBal * 1.20) : (currentBal * 0.40)
-                };
-                await database.ref(`users/${user.uid}/tradeTrail`).set(trail);
-                currentUserData.tradeTrail = trail;
-            } else {
-                if (currentBal > trail.highestSeenBalance) {
-                    trail.highestSeenBalance = currentBal;
-                    await database.ref(`users/${user.uid}/tradeTrail/highestSeenBalance`).set(currentBal);
-                }
-            }
-            
-            // Phase Management
-            let needsUpdate = false;
-            if (trail.isUnder65) {
-                if (trail.phase === 1) {
-                    if (currentBal >= trail.targetBalance || currentBal <= trail.baseBalance * 0.50) {
-                        trail.phase = 2; trail.baseBalance = currentBal; trail.targetBalance = trail.baseBalance * 0.40; needsUpdate = true;
-                    }
-                } else if (trail.phase === 2) {
-                    if (currentBal <= trail.targetBalance || currentBal >= trail.baseBalance * 1.50) {
-                        trail.phase = 3; trail.baseBalance = currentBal; trail.targetBalance = trail.baseBalance * 1.50; needsUpdate = true;
-                    }
-                } else if (trail.phase === 3) {
-                    if (currentBal >= trail.targetBalance || currentBal <= trail.baseBalance * 0.50) {
-                        trail.phase = 4; trail.baseBalance = currentBal; trail.targetBalance = 0; needsUpdate = true;
-                    }
-                } else if (trail.phase === 4) {
-                    // Added Phase 4 transition logic to prevent getting stuck before 0
-                    if (currentBal <= trail.targetBalance || currentBal >= trail.baseBalance * 1.50) {
-                         trail.phase = 4; // Stay in kill phase, but update base
-                         trail.baseBalance = currentBal; needsUpdate = true;
-                    }
-                }
-            } else {
-                if (trail.phase === 1) {
-                    if (currentBal <= trail.targetBalance || currentBal >= trail.baseBalance * 1.50) {
-                        trail.phase = 2; trail.baseBalance = currentBal; trail.targetBalance = trail.baseBalance * 1.50; needsUpdate = true;
-                    }
-                } else if (trail.phase === 2) {
-                    if (currentBal >= trail.targetBalance || currentBal <= trail.baseBalance * 0.50) {
-                        trail.phase = 3; trail.baseBalance = currentBal; trail.targetBalance = trail.baseBalance * 0.30; needsUpdate = true;
-                    }
-                } else if (trail.phase === 3) {
-                    if (currentBal <= trail.targetBalance || currentBal >= trail.baseBalance * 1.50) {
-                        trail.phase = 4; trail.baseBalance = currentBal; trail.targetBalance = trail.baseBalance * 1.15; needsUpdate = true;
-                    }
-                } else if (trail.phase === 4) {
-                    if (currentBal >= trail.targetBalance || currentBal <= trail.baseBalance * 0.50) {
-                        trail.phase = 5; trail.baseBalance = currentBal; trail.targetBalance = 0; needsUpdate = true;
-                    }
-                }
-            }
-
-            if (needsUpdate) {
-                await database.ref(`users/${user.uid}/tradeTrail`).set(trail);
-                currentUserData.tradeTrail = trail;
-            }
-            return trail;
+            // tradeTrail is managed authoritatively by server.js & admin panel; do not overwrite from client.
+            return currentUserData.tradeTrail || null;
         }
 
         async function determineCandleOutcome(expiringBets, timestamp) {
@@ -14404,7 +14336,52 @@
             return { ...candle, high: liveHigh, low: liveLow, close: liveClose };
         }
         
+        function notifySettledRealTrade(settledBet) {
+            if (!settledBet || !settledBet.id) return;
+            window.notifiedTradeIds = window.notifiedTradeIds || new Set();
+            if (window.notifiedTradeIds.has(settledBet.id)) return;
+            window.notifiedTradeIds.add(settledBet.id);
+            if (window.pendingRealTradesMap) window.pendingRealTradesMap.delete(settledBet.id);
+
+            const now = window.getServerTime ? window.getServerTime() : Date.now();
+            const betAmount = parseFloat(settledBet.amount) || 0;
+            const payout = parseFloat(settledBet.payout) || 0;
+            const result = settledBet.result;
+            const profitChange = payout - betAmount;
+            const timeSinceExpiry = now - (settledBet.expiryTimestamp || now);
+            const wasOffline = timeSinceExpiry > 30000;
+
+            if (!wasOffline) {
+                let pnlText, messageClass;
+                if (result === 'win') { pnlText = `+USDT ${(profitChange).toFixed(2)}`; messageClass = 'win'; }
+                else if (result === 'loss') { pnlText = `-USDT ${betAmount.toFixed(2)}`; messageClass = 'loss'; }
+                else { pnlText = `USDT ${betAmount.toFixed(2)} Returned`; messageClass = 'push'; }
+
+                addTradeResultToQueue({ pnlText, resultClass: messageClass, market: settledBet.market });
+                if (result === 'win') SoundEngine.win();
+                else if (result === 'loss') SoundEngine.loss();
+            }
+
+            if (settledBet.market === currentMarket) {
+                completedTradeBadges = completedTradeBadges.filter(b => b.id !== settledBet.id);
+                completedTradeBadges.push({
+                    id: settledBet.id,
+                    market: settledBet.market,
+                    direction: settledBet.direction,
+                    openPrice: parseFloat(settledBet.openPrice),
+                    amount: betAmount,
+                    payout: payout,
+                    result: result,
+                    entryTimestamp: settledBet.entryTimestamp,
+                    expireAt: Date.now() + 5000
+                });
+            }
+        }
+
         async function resolveExpiredBets(forceResolveStuckTrades = false) {
+            if (window._isResolvingClientBets) return;
+            window._isResolvingClientBets = true;
+            try {
             const now = window.getServerTime ? window.getServerTime() : Date.now();
             const user = auth.currentUser;
             if (!user) return;
@@ -14412,7 +14389,7 @@
             const betsToResolve = myActiveBets.filter(bet => {
                 const isExpired = now >= bet.expiryTimestamp;
                 const isStuck = forceResolveStuckTrades && (now > bet.expiryTimestamp + 30000); 
-                return (isExpired || isStuck) && bet.market === currentMarket;
+                return (isExpired || isStuck) && (bet.market === currentMarket || (!bet.isDemo && !bet.isTournament));
             });
 
             if (betsToResolve.length === 0) return;
@@ -14544,98 +14521,39 @@
                 }
                 // --- END TOURNAMENT RESOLUTION ---
 
-                // --- REAL TRADE VISUAL RESOLUTION (Flawless Sync with Server Candle Close) ---
+                // --- REAL TRADE VISUAL RESOLUTION (100% Server-Authoritative, Never Fakes or Double-Pays) ---
                 window.notifiedTradeIds = window.notifiedTradeIds || new Set();
-                if (window.notifiedTradeIds.has(bet.id)) continue; 
+                if (window.notifiedTradeIds.has(bet.id)) continue;
 
                 const resolutionTime = bet.expiryTimestamp;
-                if (now < resolutionTime) continue; 
+                if (now < resolutionTime) continue;
 
-                const historySnapshot = await database.ref(`users/${user.uid}/tradeHistory/${bet.id}`).once('value');
-                
-                const betAmount = parseFloat(bet.amount), openPrice = parseFloat(bet.openPrice), betPayoutRate = parseFloat(bet.payoutRate) || PAYOUT_RATE;
-                let closingPrice, result, payout, profitChange;
-
-                // Real market price settlement - strictly matches the chart candle close!
-                let closingCandle = historicalData.find(c => {
-                    const candleEnd = c.timestamp + (BASE_TIMEFRAME * 1000);
-                    return Math.abs(candleEnd - bet.expiryTimestamp) < 3000 || (bet.expiryTimestamp > c.timestamp && bet.expiryTimestamp <= (candleEnd + 2000));
-                });
-
-                if (closingPrice === undefined || closingPrice === null) {
-                    if (historySnapshot.exists() && historySnapshot.val()?.closePrice !== undefined && historySnapshot.val()?.closePrice !== null) {
-                        closingPrice = parseFloat(historySnapshot.val().closePrice);
-                    } else {
-                        closingPrice = closingCandle ? closingCandle.close : (historicalData.length > 0 ? historicalData[historicalData.length - 1].close : openPrice);
+                // Check local synced tradeHistory first, then fallback to Firebase read
+                let settled = (tradeHistory || []).find(t => t.id === bet.id);
+                if (!settled || !settled.result) {
+                    const historySnapshot = await database.ref(`users/${user.uid}/tradeHistory/${bet.id}`).once('value');
+                    if (historySnapshot.exists() && historySnapshot.val()?.result) {
+                        settled = historySnapshot.val();
                     }
                 }
 
-                const priceDifference = closingPrice - openPrice;
-                if (Math.abs(priceDifference) < 1e-6) {
-                    result = 'push';
-                    payout = betAmount;
-                    profitChange = 0;
-                } else if ((priceDifference > 1e-6 && bet.direction === 'UP') || (priceDifference < -1e-6 && bet.direction === 'DOWN')) {
-                    result = 'win';
-                    payout = betAmount * betPayoutRate;
-                    profitChange = payout - betAmount;
-                } else {
-                    result = 'loss';
-                    payout = 0;
-                    profitChange = -betAmount;
-                }
+                // Wait for server.js to finish settling the trade instead of guessing or overwriting balance
+                if (!settled || !settled.result) continue;
 
-                // Sync settlement to Firebase database
-                database.ref(`users/${user.uid}/tradeHistory/${bet.id}`).update({
-                    result: result,
-                    closePrice: closingPrice,
-                    payout: payout
-                }).catch(()=>{});
-
-                if (result === 'win' && (!historySnapshot.exists() || historySnapshot.val()?.result !== 'win')) {
-                    database.ref(`users/${user.uid}/realBalance`).set(firebase.database.ServerValue.increment(payout)).catch(()=>{});
-                }
-                
-                window.notifiedTradeIds.add(bet.id);
-
-                const timeSinceExpiry = now - bet.expiryTimestamp;
-                const wasOffline = timeSinceExpiry > 30000;
-
-                if (!wasOffline) {
-                    let pnlText, messageClass;
-                    if (result === 'win') { pnlText = `+USDT ${(profitChange).toFixed(2)}`; messageClass = 'win';
-                    } else if (result === 'loss') { pnlText = `-USDT ${betAmount.toFixed(2)}`; messageClass = 'loss';
-                    } else { pnlText = `USDT ${betAmount.toFixed(2)} Returned`; messageClass = 'push'; }
-                    
-                    addTradeResultToQueue({ pnlText, resultClass: messageClass, market: bet.market });
-
-                    if (result === 'win') SoundEngine.win();
-                    else if (result === 'loss') SoundEngine.loss();
-                }
-                
-                // Push 5-second floating result badge to chart
-                completedTradeBadges = completedTradeBadges.filter(b => b.id !== bet.id);
-                completedTradeBadges.push({
-                    id: bet.id,
-                    market: bet.market,
-                    direction: bet.direction,
-                    openPrice: parseFloat(bet.openPrice),
-                    amount: betAmount,
-                    payout: payout,
-                    result: result,
-                    entryTimestamp: bet.entryTimestamp,
-                    expireAt: Date.now() + 5000
-                });
-
-                demoTradeDeletions.push(bet.id); // INSTANT CHART REMOVAL
+                notifySettledRealTrade(settled);
             }
             
             // রিয়েল অ্যাকাউন্টের ডাটাবেজ আপডেট এখন সার্ভার (server.js) থেকে হবে। ফ্রন্টএন্ড শুধু UI আপডেট করবে।
             try {
-                // UI থেকে ডিলিট করা হচ্ছে (শুধু ডেমো ট্রেড, রিয়েল ট্রেড ফায়ারবেস লিসেনার রিমুভ করবে)
-                myActiveBets = myActiveBets.filter(bet => !demoTradeDeletions.includes(bet.id));
-                updateTradeControlsState();
+                // UI থেকে ডিলিট করা হচ্ছে (শুধু ডেমো/টুর্নামেন্ট ট্রেড, রিয়েল ট্রেড ফায়ারবেস লিসেনার রিমুভ করবে)
+                if (demoTradeDeletions.length > 0) {
+                    myActiveBets = myActiveBets.filter(bet => !demoTradeDeletions.includes(bet.id));
+                    updateTradeControlsState();
+                }
             } catch(error) { console.error("Error updating UI for resolved trades:", error); }
+            } finally {
+                window._isResolvingClientBets = false;
+            }
         }
         
 
@@ -14949,11 +14867,15 @@
                 betUpdates[`/admin/markets/${actualMarketId}/activeTrades/${betData.id}`] = { 
                     amount: betData.amount, 
                     direction: betData.direction, 
+                    openPrice: betData.openPrice,
                     uid: user.uid, 
                     timestamp: betData.entryTimestamp, 
                     expiryTimestamp: betData.expiryTimestamp 
                 };
                 
+                window.pendingRealTradesMap = window.pendingRealTradesMap || new Map();
+                window.pendingRealTradesMap.set(betData.id, betData);
+
                 if (!myActiveBets.find(b => b.id === betData.id)) {
                     myActiveBets.push(betData);
                 }
@@ -18863,9 +18785,8 @@ Please check the admin panel to approve.
 
             if (tradeResolutionInterval) clearInterval(tradeResolutionInterval);
             tradeResolutionInterval = setInterval(() => {
-                resolveExpiredBets(false); 
-                setTimeout(() => resolveExpiredBets(true), 500); 
-            }, 1000);
+                resolveExpiredBets(true);
+            }, 700);
             
 
             
@@ -19270,12 +19191,21 @@ Please check the admin panel to approve.
 
             database.ref('users/' + uid + '/tradeHistory').orderByChild('timestamp').limitToLast(35).on('value', (snapshot) => {
                 tradeHistory = snapshot.exists() ? Object.values(snapshot.val()) : [];
+                if (window.pendingRealTradesMap && window.pendingRealTradesMap.size > 0) {
+                    tradeHistory.forEach(settled => {
+                        if (settled && settled.id && settled.result && window.pendingRealTradesMap.has(settled.id)) {
+                            notifySettledRealTrade(settled);
+                        }
+                    });
+                }
                 if (currentView === 'history') renderTradeHistory();
             });
 
             database.ref('users/' + uid + '/activeTrades').on('value', (snapshot) => {
                 const realTrades = snapshot.exists() ? Object.values(snapshot.val()) : [];
                 const nonRealTrades = JSON.parse(localStorage.getItem('nonRealActiveBets') || '[]');
+                window.pendingRealTradesMap = window.pendingRealTradesMap || new Map();
+                realTrades.forEach(rt => { if (rt && rt.id) window.pendingRealTradesMap.set(rt.id, rt); });
                 
                 // Combine real trades from Firebase and non-real trades from localStorage
                 myActiveBets = [...realTrades, ...nonRealTrades];
