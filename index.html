@@ -5672,8 +5672,9 @@
                 z-index: 200 !important;
             }
             #header-profile-btn { display: flex !important; }
-            .header-market-bar { flex: 1 !important; align-items: center !important; height: 100% !important; }
-            .chart-top-right-controls { margin-left: auto !important; margin-right: 120px !important; gap: 8px !important; }
+            .header-market-bar { flex: 1 !important; align-items: center !important; height: 100% !important; min-width: 0 !important; }
+            .ix-mb-gift-bar, .ix-mb-gift-bar.visible { display: none !important; }
+            .chart-top-right-controls { margin-left: auto !important; margin-right: 4px !important; gap: 6px !important; }
             main { display: contents !important; }
             #view-chart { display: contents !important; }
             .chart-section { grid-area: chart; min-height: 0; height: 100%; }
@@ -5777,6 +5778,19 @@
                 min-width: 0 !important;
             }
         }
+        @media (orientation: landscape) and (max-height: 520px) and (max-width: 1023px) {
+            body.responsive-landscape-active .controls-section.new-controls {
+                padding: 50px 10px 8px !important;
+                gap: 6px !important;
+            }
+            body.responsive-landscape-active .controls-section.new-controls .input-stepper {
+                height: 44px !important;
+            }
+            body.responsive-landscape-active .controls-section.new-controls .btn-new {
+                min-height: 42px !important;
+                padding: 8px 10px !important;
+            }
+        }
 
         :root {
             --text-primary: #F7FAFF;
@@ -5816,7 +5830,7 @@
         }
         .lb-profit.win {
             color: #0FAF59 !important;
-            text-shadow: 0 0 8px rgba(0, 200, 83, 0.4);
+            text-shadow: none !important;
         }
         .lb-profit.loss {
             color: #FF4757 !important;
@@ -11880,8 +11894,9 @@
         const storage = firebase.storage();
         
         // ==========================================
-        // 🔥 INSTANT SYSTEM UPDATE PUSH LISTENER 🔥
+        // 🔥 AUTO-SYNC PLATFORM VERSION UPDATE 🔥
         // ==========================================
+        let _ixAutoRefreshTimer = null;
         database.ref('admin/settings/siteVersion').on('value', (snap) => {
             if (!snap.exists()) return;
             const val = snap.val();
@@ -11891,27 +11906,46 @@
             const currentSysVersion = localStorage.getItem('sys_active_version') || '';
             const lastAppliedTs = parseInt(localStorage.getItem('sys_update_timestamp') || '0', 10);
 
-            // Trigger popup if version changed OR admin pushed a new update timestamp
-            const isNewUpdate = (serverVersion && serverVersion !== currentSysVersion) || (pushTimestamp && pushTimestamp > lastAppliedTs);
+            if (!currentSysVersion) {
+                localStorage.setItem('sys_active_version', serverVersion);
+                if (pushTimestamp) localStorage.setItem('sys_update_timestamp', pushTimestamp.toString());
+                return;
+            }
 
+            const isNewUpdate = (serverVersion && serverVersion !== currentSysVersion) || (pushTimestamp && pushTimestamp > lastAppliedTs);
             const overlay = document.getElementById('system-update-overlay');
             if (isNewUpdate && overlay) {
+                const applyUpdateReload = () => {
+                    localStorage.setItem('sys_active_version', serverVersion);
+                    if (pushTimestamp) localStorage.setItem('sys_update_timestamp', pushTimestamp.toString());
+                    localStorage.setItem('sys_refresh_cycle', '0');
+                    window.location.reload();
+                };
+
                 overlay.style.display = 'flex';
-                
                 const restartBtn = document.getElementById('system-restart-btn');
+                const countdownEl = document.getElementById('ix-update-countdown');
+                let secsLeft = 3;
+                if (countdownEl) countdownEl.textContent = `Auto-refreshing in ${secsLeft}s...`;
+
+                if (_ixAutoRefreshTimer) clearInterval(_ixAutoRefreshTimer);
+                _ixAutoRefreshTimer = setInterval(() => {
+                    secsLeft -= 1;
+                    if (secsLeft <= 0) {
+                        clearInterval(_ixAutoRefreshTimer);
+                        _ixAutoRefreshTimer = null;
+                        applyUpdateReload();
+                    } else if (countdownEl) {
+                        countdownEl.textContent = `Auto-refreshing in ${secsLeft}s...`;
+                    }
+                }, 1000);
+
                 if (restartBtn) {
                     restartBtn.onclick = () => {
+                        if (_ixAutoRefreshTimer) { clearInterval(_ixAutoRefreshTimer); _ixAutoRefreshTimer = null; }
                         restartBtn.innerHTML = `<svg style="animation: spin 1s linear infinite; height: 18px; width: 18px; margin-right: 8px; display: inline; vertical-align: middle;" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle style="opacity: 0.25;" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path style="opacity: 0.75;" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> Refreshing page...`;
                         restartBtn.disabled = true;
-
-                        localStorage.setItem('sys_active_version', serverVersion);
-                        if (pushTimestamp) {
-                            localStorage.setItem('sys_update_timestamp', pushTimestamp.toString());
-                        }
-                        localStorage.setItem('sys_refresh_cycle', '0');
-                        setTimeout(() => {
-                            window.location.reload(true);
-                        }, 500);
+                        setTimeout(applyUpdateReload, 350);
                     };
                 }
             } else if (overlay && !isNewUpdate) {
@@ -26757,73 +26791,40 @@ Please check the admin panel to approve.
 
     <script id="mobile-only-enforcer-script">
     (function () {
-        // Auto-redirect desktop visitors to the PC site
-        var PC_SITE_URL = 'https://ictexuspc.iceiy.com/';
+        // Seamlessly support all screens/devices without ever showing a "PC detected" block overlay
+        var PC_SITE_URL = 'https://ixbrokerpc.netlify.app/';
         try {
             var ua0 = navigator.userAgent || '';
             var mob0 = /Android|webOS|iPhone|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua0);
             var pad0 = /iPad/i.test(ua0) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
             var coarse0 = window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false;
             var touch0 = navigator.maxTouchPoints || 0;
-            var isDesktop0 = !mob0 && !pad0 && !(coarse0 && touch0 > 0);
-            if (isDesktop0 && !/ictexuspc\.iceiy\.com/i.test(window.location.hostname || '')) {
-                window.location.replace(PC_SITE_URL);
+            var isDesktop0 = !mob0 && !pad0 && !(coarse0 && touch0 > 0) && window.innerWidth >= 1024;
+            if (window.self === window.top && isDesktop0 && !/ixbrokerpc\.netlify\.app/i.test(window.location.hostname || '')) {
+                window.location.replace(PC_SITE_URL + (window.location.search || '') + (window.location.hash || ''));
                 return;
             }
         } catch (e) {}
-        function isRealMobileDevice() {
-            var ua = navigator.userAgent || '';
-            var mobileUA = /Android|webOS|iPhone|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
-            var iPadLike = /iPad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-            return mobileUA || iPadLike;
-        }
 
-        function shouldBlockDesktopMode() {
-            var ua = navigator.userAgent || '';
-            var isMobile = isRealMobileDevice();
-            
-            if (isMobile) return false;
-            
-            var coarsePointer = window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false;
-            var touchPoints = navigator.maxTouchPoints || 0;
-            if (coarsePointer && touchPoints > 0) return false;
-            
-            return true;
-        }
-
-        function enforceMobileOnly() {
-            var blocked = shouldBlockDesktopMode();
-            document.body.classList.toggle('mobile-only-desktop-blocked', blocked);
-
-            if (document.body.classList.contains('responsive-desktop-active')) {
-                document.body.classList.remove('responsive-desktop-active');
-            }
-            if (blocked && document.body.classList.contains('responsive-landscape-active')) {
-                document.body.classList.remove('responsive-landscape-active');
-            }
-
+        function allowResponsiveMobile() {
+            document.body.classList.remove('mobile-only-desktop-blocked');
+            var blocker = document.getElementById('desktop-blocker');
+            if (blocker) blocker.style.display = 'none';
             var wrapper = document.getElementById('main-app-wrapper');
-            if (wrapper && !blocked) {
+            if (wrapper) {
                 wrapper.style.maxWidth = '1024px';
                 wrapper.style.width = '100%';
                 wrapper.style.margin = '0 auto';
             }
         }
 
-        document.addEventListener('DOMContentLoaded', enforceMobileOnly);
+        document.addEventListener('DOMContentLoaded', allowResponsiveMobile);
         document.addEventListener('contextmenu', function(e) {
             if (e.target && e.target.tagName === 'IMG') e.preventDefault();
         }, false);
-        window.addEventListener('resize', enforceMobileOnly, { passive: true });
-        window.addEventListener('orientationchange', function () {
-            setTimeout(enforceMobileOnly, 60);
-        }, { passive: true });
-
-        setTimeout(enforceMobileOnly, 120);
-        setTimeout(enforceMobileOnly, 700);
+        window.addEventListener('resize', allowResponsiveMobile, { passive: true });
+        allowResponsiveMobile();
     })();
-
-    
     </script>
 
     <!-- Account Switch Modal -->
@@ -27068,19 +27069,11 @@ Please check the admin panel to approve.
         </div>
     </div>
     
-    <!-- Broker Platform Update Modal -->
-    <div id="system-update-overlay" style="display:none; position:fixed; inset:0; z-index:2147483647; background:rgba(7, 10, 16, 0.88); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); align-items:center; justify-content:center; flex-direction:column; padding:16px;">
-        <div style="background: linear-gradient(180deg, #161D29 0%, #0D121A 100%); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 22px; padding: 30px 22px 24px; width: 100%; max-width: 360px; box-shadow: 0 32px 72px rgba(0,0,0,0.85), 0 0 0 1px rgba(12, 207, 86, 0.14) inset; text-align: center; position: relative; overflow: hidden; animation: popIn 0.35s cubic-bezier(0.22, 1, 0.36, 1);">
-            <div style="position:absolute; top:0; left:0; right:0; height:3px; background:linear-gradient(90deg, #0CCF56, #2563EB, #0CCF56);"></div>
-            <div style="position:absolute; top:-70px; left:50%; transform:translateX(-50%); width:200px; height:130px; background:rgba(12, 207, 86, 0.14); filter:blur(50px); border-radius:50%; pointer-events:none;"></div>
-
-            <div style="position:relative; z-index:1; display:inline-flex; align-items:center; gap:7px; background:rgba(12, 207, 86, 0.1); border:1px solid rgba(12, 207, 86, 0.28); padding:5px 12px; border-radius:999px; font-size:10.5px; font-weight:800; color:#0CCF56; letter-spacing:0.08em; text-transform:uppercase; margin-bottom:16px;">
-                <span style="width:7px; height:7px; border-radius:50%; background:#0CCF56; box-shadow:0 0 8px #0CCF56; display:inline-block; animation: ixUpdatePulse 1.8s infinite;"></span>
-                IX BROKER &bull; NEW RELEASE
-            </div>
-
-            <div style="position: relative; z-index: 1; width: 56px; height: 56px; border-radius: 16px; background: linear-gradient(145deg, rgba(12, 207, 86, 0.18), rgba(37, 99, 235, 0.08)); border: 1px solid rgba(12, 207, 86, 0.35); display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);">
-                <svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0CCF56" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Broker Platform Update Modal (Theme Matched #232738 / #1C1F2D) -->
+    <div id="system-update-overlay" style="display:none; position:fixed; inset:0; z-index:2147483647; background:rgba(17, 20, 30, 0.72); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); align-items:center; justify-content:center; flex-direction:column; padding:16px;">
+        <div style="background:#232738; border:1px solid #313750; border-radius:16px; padding:26px 22px 22px; width:100%; max-width:356px; box-shadow:0 18px 48px rgba(0,0,0,0.48); text-align:center; position:relative; overflow:hidden; animation:popIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);">
+            <div style="width:48px; height:48px; border-radius:12px; background:#1C1F2D; border:1px solid #313750; display:flex; align-items:center; justify-content:center; margin:0 auto 14px;">
+                <svg xmlns="http://www.w3.org/2000/svg" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#0FAF59" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
                     <path d="M3 3v5h5"/>
                     <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
@@ -27088,17 +27081,11 @@ Please check the admin panel to approve.
                 </svg>
             </div>
 
-            <h2 style="color:#FFFFFF; font-size:1.4rem; font-weight:800; margin:0 0 10px; position:relative; z-index:1; letter-spacing:-0.01em;">Refresh Your Page</h2>
-            <p style="color:#94A3B8; font-size:0.86rem; margin:0 0 16px; position:relative; z-index:1; line-height:1.55; font-weight:500;">A new platform build has been deployed with faster trade execution, real-time chart optimization, and stability upgrades. Please refresh your page to continue trading on the latest version.</p>
+            <h2 style="color:#FFFFFF; font-size:1.22rem; font-weight:700; margin:0 0 8px; letter-spacing:-0.01em;">Refresh Your Page</h2>
+            <p style="color:#94A3B8; font-size:0.85rem; margin:0 0 18px; line-height:1.55; font-weight:500;">A new platform update is ready for better performance and chart stability. Your page will refresh automatically.</p>
 
-            <div style="position:relative; z-index:1; display:flex; flex-wrap:wrap; justify-content:center; gap:6px; margin-bottom:20px;">
-                <span style="font-size:10.5px; font-weight:700; color:#CBD5E1; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); padding:4px 9px; border-radius:8px;">Fast Execution</span>
-                <span style="font-size:10.5px; font-weight:700; color:#CBD5E1; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); padding:4px 9px; border-radius:8px;">Chart Sync</span>
-                <span style="font-size:10.5px; font-weight:700; color:#CBD5E1; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); padding:4px 9px; border-radius:8px;">Security Patch</span>
-            </div>
-
-            <button id="system-restart-btn" style="background: linear-gradient(135deg, #0CCF56, #09A543); color:#042b10; font-weight:800; font-size:0.96rem; padding:14px 16px; width:100%; border-radius:12px; border:none; cursor:pointer; position:relative; z-index:1; box-shadow:0 8px 22px rgba(12, 207, 86, 0.28), inset 0 1px 0 rgba(255,255,255,0.35); transition:transform 0.18s ease, filter 0.18s ease; display:flex; align-items:center; justify-content:center; gap:8px;">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <button id="system-restart-btn" style="background:#0FAF59; color:#FFFFFF; font-weight:700; font-size:0.94rem; padding:12px 16px; width:100%; border-radius:10px; border:none; cursor:pointer; transition:background 0.18s ease, transform 0.12s ease; display:flex; align-items:center; justify-content:center; gap:8px;">
+                <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
                     <path d="M3 3v5h5"/>
                     <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
@@ -27106,17 +27093,16 @@ Please check the admin panel to approve.
                 </svg>
                 Refresh Now
             </button>
-            <div style="position:relative; z-index:1; margin-top:11px; font-size:10.5px; color:#64748B; font-weight:600;">
-                Your open trades &amp; wallet balance remain safely synced.
+            <div id="ix-update-countdown" style="margin-top:11px; font-size:11.5px; color:#8E96B0; font-weight:600;">
+                Auto-refreshing in 3s...
             </div>
         </div>
     </div>
 
     <style>
-        @keyframes popIn { from { transform: scale(0.92); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-        @keyframes ixUpdatePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
-        #system-restart-btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
-        #system-restart-btn:active { transform: scale(0.98); }
+        @keyframes popIn { from { transform: scale(0.95); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+        #system-restart-btn:hover { background:#12C465 !important; }
+        #system-restart-btn:active { transform:scale(0.98); }
     </style>
 
 </body>
