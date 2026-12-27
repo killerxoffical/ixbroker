@@ -11889,7 +11889,7 @@
     </div>
 <script>
     // --- APP VERSION & STRICT CACHE CONTROL ---
-    const APP_VERSION = '1.2.5'; // Change this number on every new update! (e.g., 1.2.6)
+    const APP_VERSION = '1.2.6'; // Change this number on every new update! (e.g., 1.2.7)
     
     (function() {
         const storedVersion = localStorage.getItem('appVersion');
@@ -11942,22 +11942,28 @@
             if (!snap.exists()) return;
             const val = snap.val();
             const serverVersion = (typeof val === 'object' && val !== null) ? (val.version || '1.0.0') : String(val);
-            const pushTimestamp = (typeof val === 'object' && val !== null) ? (val.timestamp || 0) : 0;
+            const pushTimestamp = (typeof val === 'object' && val !== null) ? (Number(val.timestamp) || 0) : 0;
 
-            if (serverVersion === APP_VERSION) {
+            const currentSysVersion = localStorage.getItem('sys_active_version');
+            const lastAppliedTs = Number(localStorage.getItem('sys_update_timestamp') || '0');
+
+            if (!currentSysVersion) {
                 localStorage.setItem('sys_active_version', serverVersion);
-                if (pushTimestamp) localStorage.setItem('sys_update_timestamp', pushTimestamp.toString());
+                if (pushTimestamp) localStorage.setItem('sys_update_timestamp', String(pushTimestamp));
                 const overlayOk = document.getElementById('system-update-overlay');
                 if (overlayOk) overlayOk.style.display = 'none';
                 return;
             }
 
-            const isNewUpdate = Boolean(serverVersion && serverVersion !== APP_VERSION);
+            const isNewUpdate = Boolean(
+                (serverVersion && serverVersion !== currentSysVersion) ||
+                (pushTimestamp && pushTimestamp > lastAppliedTs)
+            );
             const overlay = document.getElementById('system-update-overlay');
             if (isNewUpdate && overlay) {
                 const applyUpdateReload = () => {
                     localStorage.setItem('sys_active_version', serverVersion);
-                    if (pushTimestamp) localStorage.setItem('sys_update_timestamp', pushTimestamp.toString());
+                    localStorage.setItem('sys_update_timestamp', String(pushTimestamp || Date.now()));
                     localStorage.setItem('sys_refresh_cycle', '0');
                     try {
                         const u = new URL(window.location.href);
